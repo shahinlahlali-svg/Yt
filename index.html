@@ -1,0 +1,1039 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SpinAvis - Boostez vos avis Google</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/canvas-confetti@1.9.2/dist/confetti.browser.min.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: 'Inter', system-ui, sans-serif; background: #030712; color: #f9fafb; }
+    .glass { background: rgba(255,255,255,0.04); backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,0.08); }
+    .glass-light { background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); }
+    @keyframes fadeIn { from { opacity:0; transform:translateY(12px); } to { opacity:1; transform:translateY(0); } }
+    .fade-in { animation: fadeIn 0.35s ease forwards; }
+    @keyframes wheelSpin { to { transform: rotate(var(--end-deg)); } }
+    .wheel-spinning { animation: wheelSpin 4s cubic-bezier(0.17, 0.67, 0.12, 0.99) forwards; }
+    ::-webkit-scrollbar { width: 6px; } ::-webkit-scrollbar-track { background: #111; } ::-webkit-scrollbar-thumb { background: #333; border-radius: 3px; }
+  </style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+// ==================== UTILS ====================
+function slugify(text) {
+  return text.toLowerCase().trim()
+    .replace(/[^\w\s-]/g, '')
+    .replace(/[\s_-]+/g, '-')
+    .replace(/^-+|-+$/g, '') + '-' + Date.now().toString(36).slice(-4);
+}
+
+function encodeData(obj) {
+  try {
+    const clean = Object.assign({}, obj);
+    if (clean.logoUrl && clean.logoUrl.startsWith('data:')) clean.logoUrl = '';
+    if (clean.mainPhotoUrl && clean.mainPhotoUrl.startsWith('data:')) clean.mainPhotoUrl = '';
+    if (clean.photos) clean.photos = [];
+    const json = JSON.stringify(clean);
+    return btoa(unescape(encodeURIComponent(json))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+  } catch { return ''; }
+}
+
+function decodeData(str) {
+  try {
+    let b64 = str.replace(/-/g,'+').replace(/_/g,'/');
+    while (b64.length % 4) b64 += '=';
+    return JSON.parse(decodeURIComponent(escape(atob(b64))));
+  } catch { return null; }
+}
+
+// QR pointe uniquement vers #client?slug=XXX — URL courte, QR facile a scanner
+function buildClientUrl(business) {
+  return location.href.split('#')[0] + '#client?slug=' + business.slug;
+}
+
+function qrUrl(url) {
+  // Taille 300x300, correction d'erreur niveau M, marge 2 — QR lisible a distance
+  return 'https://api.qrserver.com/v1/create-qr-code/?size=300x300&ecc=M&margin=2&data=' + encodeURIComponent(url);
+}
+
+// ==================== STORE ====================
+const Store = {
+  KEY: 'spinavis_v3',
+  getAll() { try { return JSON.parse(localStorage.getItem(this.KEY) || '[]'); } catch { return []; } },
+  getBySlug(slug) { return this.getAll().find(b => b.slug === slug) || null; },
+  save(biz) {
+    const all = this.getAll().filter(b => b.id !== biz.id);
+    all.unshift(biz);
+    localStorage.setItem(this.KEY, JSON.stringify(all));
+  },
+  delete(id) {
+    localStorage.setItem(this.KEY, JSON.stringify(this.getAll().filter(b => b.id !== id)));
+  }
+};
+
+// ==================== ROUTER ====================
+const Router = {
+  getPage() {
+    const hash = location.hash.slice(1) || 'home';
+    return hash.split('?')[0];
+  },
+  getQuery() {
+    const hash = location.hash.slice(1) || '';
+    const q = hash.includes('?') ? hash.split('?')[1] : '';
+    return Object.fromEntries(new URLSearchParams(q));
+  },
+  go(path) { location.hash = path; }
+};
+
+window.addEventListener('hashchange', render);
+window.addEventListener('load', render);
+
+// ==================== RENDER ====================
+function render() {
+  const page = Router.getPage();
+  const el = document.getElementById('app');
+  if (page === 'home') el.innerHTML = PageLanding();
+  else if (page === 'dashboard') el.innerHTML = PageDashboard();
+  else if (page === 'client') el.innerHTML = PageClient();
+  else if (page === 'spin') { el.innerHTML = PageSpin(); setTimeout(initSpin, 50); }
+  else el.innerHTML = PageLanding();
+}
+
+// ==================== PAGE : LANDING ====================
+function PageLanding() {
+  return `
+  <div class="min-h-screen">
+    <!-- NAV -->
+    <nav class="border-b border-white/10 px-6 py-4 flex items-center justify-between max-w-6xl mx-auto">
+      <div class="flex items-center gap-2">
+        <div class="w-8 h-8 rounded-lg bg-amber-500 flex items-center justify-center font-black text-black text-sm">S</div>
+        <span class="font-black text-lg">SpinAvis</span>
+      </div>
+      <button onclick="Router.go('dashboard')" class="px-5 py-2 bg-amber-500 text-black font-bold rounded-xl hover:bg-amber-400 transition text-sm">
+        Tableau de bord
+      </button>
+    </nav>
+
+    <!-- HERO -->
+    <div class="max-w-5xl mx-auto px-6 pt-20 pb-16 text-center fade-in">
+      <div class="inline-block mb-5 px-4 py-1.5 bg-amber-500/10 border border-amber-500/30 rounded-full text-amber-400 text-sm font-semibold">
+        Gamification des avis Google
+      </div>
+      <h1 class="text-5xl md:text-7xl font-black mb-6 leading-tight">
+        Plus d&apos;avis Google<br>
+        <span class="text-amber-500">avec une roulette</span>
+      </h1>
+      <p class="text-xl text-gray-400 mb-10 max-w-2xl mx-auto leading-relaxed">
+        Vos clients laissent un avis Google et tournent une roulette pour gagner un cadeau. Simple, efficace, automatique.
+      </p>
+      <div class="flex flex-col sm:flex-row gap-4 justify-center">
+        <button onclick="Router.go('dashboard')" class="px-8 py-4 bg-amber-500 text-black font-bold rounded-2xl hover:bg-amber-400 transition text-lg">
+          Commencer gratuitement
+        </button>
+        <button onclick="document.getElementById('how').scrollIntoView({behavior:'smooth'})" class="px-8 py-4 glass font-bold rounded-2xl hover:bg-white/10 transition text-lg">
+          Voir comment ca marche
+        </button>
+      </div>
+    </div>
+
+    <!-- STATS -->
+    <div class="max-w-4xl mx-auto px-6 pb-20 grid grid-cols-1 md:grid-cols-3 gap-6">
+      <div class="glass rounded-2xl p-8 text-center">
+        <div class="text-4xl font-black text-amber-500 mb-1">+127%</div>
+        <p class="text-gray-400 text-sm">d&apos;avis Google en moyenne</p>
+      </div>
+      <div class="glass rounded-2xl p-8 text-center">
+        <div class="text-4xl font-black text-amber-500 mb-1">4.8 ★</div>
+        <p class="text-gray-400 text-sm">note moyenne obtenue</p>
+      </div>
+      <div class="glass rounded-2xl p-8 text-center">
+        <div class="text-4xl font-black text-amber-500 mb-1">5 min</div>
+        <p class="text-gray-400 text-sm">pour configurer votre commerce</p>
+      </div>
+    </div>
+
+    <!-- HOW IT WORKS -->
+    <div id="how" class="max-w-5xl mx-auto px-6 py-20 border-t border-white/10">
+      <h2 class="text-3xl font-black text-center mb-12">Comment ca marche ?</h2>
+      <div class="grid grid-cols-1 md:grid-cols-4 gap-6">
+        ${[
+          ['1', 'Creez votre commerce', 'Configurez votre fiche avec logo, cadeaux et lien Google en 5 min.'],
+          ['2', 'Imprimez le flyer', 'Un flyer A5 avec QR code pret a afficher sur votre comptoir.'],
+          ['3', 'Client laisse un avis', 'Il scanne le QR, laisse un avis Google 5 etoiles et revient.'],
+          ['4', 'Il gagne un cadeau', 'Il tourne la roulette et remporte un cadeau de votre choix.']
+        ].map(([n, t, d]) => `
+          <div class="glass rounded-2xl p-6 text-center">
+            <div class="w-12 h-12 rounded-full bg-amber-500 text-black font-black text-xl flex items-center justify-center mx-auto mb-4">${n}</div>
+            <h3 class="font-bold mb-2">${t}</h3>
+            <p class="text-gray-400 text-sm">${d}</p>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+
+    <!-- CTA FINAL -->
+    <div class="max-w-3xl mx-auto px-6 py-20 text-center">
+      <h2 class="text-3xl font-black mb-4">Pret a booster vos avis ?</h2>
+      <p class="text-gray-400 mb-8">Configuration en 5 minutes. Aucune carte bancaire.</p>
+      <button onclick="Router.go('dashboard')" class="px-10 py-4 bg-amber-500 text-black font-black rounded-2xl hover:bg-amber-400 transition text-lg">
+        Creer mon premier commerce
+      </button>
+    </div>
+
+    <!-- FOOTER -->
+    <div class="border-t border-white/10 py-8 text-center text-gray-500 text-sm">
+      SpinAvis — Boostez vos avis Google automatiquement
+    </div>
+  </div>`;
+}
+
+// ==================== PAGE : DASHBOARD ====================
+function PageDashboard() {
+  const businesses = Store.getAll();
+  return `
+  <div class="min-h-screen">
+    <!-- NAV -->
+    <nav class="border-b border-white/10 px-6 py-4 flex items-center justify-between sticky top-0 bg-gray-950/90 backdrop-blur z-10">
+      <div class="flex items-center gap-3">
+        <button onclick="Router.go('home')" class="text-gray-400 hover:text-white transition text-xl font-bold">←</button>
+        <div class="w-7 h-7 rounded-lg bg-amber-500 flex items-center justify-center font-black text-black text-xs">S</div>
+        <span class="font-black">Dashboard</span>
+      </div>
+      <button onclick="openModal()" class="px-4 py-2 bg-amber-500 text-black font-bold rounded-xl hover:bg-amber-400 transition text-sm">
+        + Nouveau commerce
+      </button>
+    </nav>
+
+    <div class="max-w-5xl mx-auto px-6 py-8 fade-in">
+      ${businesses.length === 0 ? `
+        <div class="text-center py-24">
+          <div class="text-6xl mb-4 text-gray-700 font-black">S</div>
+          <h3 class="text-xl font-bold mb-2 text-gray-400">Aucun commerce</h3>
+          <p class="text-gray-600 mb-6">Creez votre premier commerce pour commencer</p>
+          <button onclick="openModal()" class="px-6 py-3 bg-amber-500 text-black font-bold rounded-xl hover:bg-amber-400 transition">
+            + Creer un commerce
+          </button>
+        </div>
+      ` : `
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+          ${businesses.map(b => {
+            const clientUrl = buildClientUrl(b);
+            return `
+            <div class="glass rounded-2xl p-5 hover:bg-white/[0.06] transition">
+              <div class="flex items-center gap-3 mb-4">
+                ${b.logoUrl
+                  ? `<img src="${b.logoUrl}" class="w-12 h-12 rounded-xl object-cover flex-shrink-0">`
+                  : `<div class="w-12 h-12 rounded-xl flex items-center justify-center text-white font-black text-lg flex-shrink-0" style="background:${b.primaryColor||'#d97706'}">${b.name[0].toUpperCase()}</div>`
+                }
+                <div class="flex-1 min-w-0">
+                  <h3 class="font-bold truncate">${b.name}</h3>
+                  <p class="text-sm text-gray-400 truncate">${b.category}</p>
+                </div>
+                <div class="w-3 h-3 rounded-full bg-green-500 flex-shrink-0" title="Actif"></div>
+              </div>
+              
+              <!-- QR CODE -->
+              <div class="bg-white rounded-xl p-3 mb-4 flex items-center gap-4">
+                <img src="${qrUrl(clientUrl)}" alt="QR Code" class="w-20 h-20 rounded-lg flex-shrink-0">
+                <div>
+                  <p class="text-black font-bold text-sm mb-1">QR Code client</p>
+                  <p class="text-gray-500 text-xs leading-relaxed">Scannez pour tester la page client. Imprimez pour vos clients.</p>
+                </div>
+              </div>
+
+              <div class="flex gap-2 flex-wrap">
+                <button onclick="Router.go('client?slug=${b.slug}')" class="flex-1 py-2 bg-amber-500/10 text-amber-400 font-semibold rounded-lg hover:bg-amber-500/20 transition text-sm">
+                  Apercu
+                </button>
+                <button onclick="showFlyer('${b.slug}')" class="flex-1 py-2 glass-light font-semibold rounded-lg hover:bg-white/10 transition text-sm">
+                  Flyer
+                </button>
+                <button onclick="openEditModal('${b.id}')" class="flex-1 py-2 bg-blue-500/10 text-blue-400 font-semibold rounded-lg hover:bg-blue-500/20 transition text-sm">
+                  Modifier
+                </button>
+                <button onclick="deleteBiz('${b.id}')" class="py-2 px-3 bg-red-500/10 text-red-400 font-semibold rounded-lg hover:bg-red-500/20 transition text-sm">
+                  X
+                </button>
+              </div>
+            </div>`;
+          }).join('')}
+        </div>
+      `}
+    </div>
+
+    <!-- MODAL CREATION -->
+    <div id="modal" class="hidden fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 z-50" onclick="if(event.target.id==='modal')closeModal()">
+      <div class="glass rounded-2xl p-6 w-full max-w-md max-h-[90vh] overflow-y-auto" onclick="event.stopPropagation()">
+        <div class="flex items-center justify-between mb-5">
+          <h2 id="modal-title" class="text-xl font-black">Nouveau Commerce</h2>
+          <button onclick="closeModal()" class="text-gray-400 hover:text-white text-xl">x</button>
+        </div>
+        <form onsubmit="createBusiness(event)" class="space-y-3">
+          <input type="text" id="f-name" placeholder="Nom du commerce *" class="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl focus:outline-none focus:border-amber-500 transition" required>
+          <input type="text" id="f-cat" placeholder="Categorie (ex: Restaurant, Boulangerie)" class="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl focus:outline-none focus:border-amber-500 transition" required>
+          <input type="text" id="f-slogan" placeholder="Slogan (optionnel)" class="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl focus:outline-none focus:border-amber-500 transition">
+          <textarea id="f-promo" placeholder="Texte promotionnel (optionnel)" class="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl focus:outline-none focus:border-amber-500 transition resize-none" rows="2"></textarea>
+          <input type="url" id="f-google" placeholder="Lien Google Reviews *" class="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl focus:outline-none focus:border-amber-500 transition" required>
+          
+          <div>
+            <label class="text-sm text-gray-400 font-medium block mb-2">Couleur principale</label>
+            <input type="color" id="f-color" value="#d97706" class="w-full h-12 rounded-xl cursor-pointer border border-white/10 bg-white/5">
+          </div>
+
+          <div>
+            <label class="text-sm text-gray-400 font-medium block mb-2">Logo</label>
+            <input type="file" accept="image/*" onchange="handleLogoUpload(event)" class="w-full px-4 py-2 bg-white/5 border border-white/10 rounded-xl text-sm file:mr-3 file:py-1 file:px-3 file:rounded-lg file:border-0 file:bg-amber-500 file:text-black file:font-semibold hover:file:bg-amber-400 cursor-pointer">
+            <div id="logo-prev" class="mt-2"></div>
+          </div>
+
+          <div>
+            <label class="text-sm text-gray-400 font-medium block mb-2">Photo principale</label>
+            <input type="file" accept="image/*" onchange="handleMainPhotoUpload(event)" class="w-full px-4 py-2 bg-white/5 border border-white/10 rounded-xl text-sm file:mr-3 file:py-1 file:px-3 file:rounded-lg file:border-0 file:bg-amber-500 file:text-black file:font-semibold hover:file:bg-amber-400 cursor-pointer">
+            <div id="main-prev" class="mt-2"></div>
+          </div>
+
+          <div>
+            <label class="text-sm text-gray-400 font-medium block mb-2">Galerie de photos</label>
+            <input type="file" accept="image/*" multiple onchange="handlePhotosUpload(event)" class="w-full px-4 py-2 bg-white/5 border border-white/10 rounded-xl text-sm file:mr-3 file:py-1 file:px-3 file:rounded-lg file:border-0 file:bg-amber-500 file:text-black file:font-semibold hover:file:bg-amber-400 cursor-pointer">
+            <div id="photos-prev" class="mt-2 flex flex-wrap gap-2"></div>
+          </div>
+
+          <!-- LOTS -->
+          <div>
+            <div class="flex items-center justify-between mb-2">
+              <label class="text-sm text-gray-400 font-medium">Lots a gagner</label>
+              <button type="button" onclick="addPrizeRow()" class="text-xs px-3 py-1 bg-amber-500/20 text-amber-400 rounded-lg hover:bg-amber-500/30 transition font-semibold">+ Ajouter un lot</button>
+            </div>
+            <div id="prizes-list" class="space-y-2">
+              <div class="flex gap-2 items-center prize-row">
+                <input type="text" placeholder="Emoji" maxlength="2" class="w-12 px-2 py-2 bg-white/5 border border-white/10 rounded-lg text-center focus:outline-none focus:border-amber-500" value="☕">
+                <input type="text" placeholder="Nom du lot" class="flex-1 px-3 py-2 bg-white/5 border border-white/10 rounded-lg focus:outline-none focus:border-amber-500 text-sm" value="Cafe offert">
+                <input type="number" placeholder="%" min="1" max="100" class="w-14 px-2 py-2 bg-white/5 border border-white/10 rounded-lg text-center focus:outline-none focus:border-amber-500 text-sm" value="30">
+                <button type="button" onclick="this.closest('.prize-row').remove()" class="text-red-400 hover:text-red-300 text-lg px-1">x</button>
+              </div>
+              <div class="flex gap-2 items-center prize-row">
+                <input type="text" placeholder="Emoji" maxlength="2" class="w-12 px-2 py-2 bg-white/5 border border-white/10 rounded-lg text-center focus:outline-none focus:border-amber-500" value="🏷️">
+                <input type="text" placeholder="Nom du lot" class="flex-1 px-3 py-2 bg-white/5 border border-white/10 rounded-lg focus:outline-none focus:border-amber-500 text-sm" value="Reduction 10%">
+                <input type="number" placeholder="%" min="1" max="100" class="w-14 px-2 py-2 bg-white/5 border border-white/10 rounded-lg text-center focus:outline-none focus:border-amber-500 text-sm" value="25">
+                <button type="button" onclick="this.closest('.prize-row').remove()" class="text-red-400 hover:text-red-300 text-lg px-1">x</button>
+              </div>
+              <div class="flex gap-2 items-center prize-row">
+                <input type="text" placeholder="Emoji" maxlength="2" class="w-12 px-2 py-2 bg-white/5 border border-white/10 rounded-lg text-center focus:outline-none focus:border-amber-500" value="🍰">
+                <input type="text" placeholder="Nom du lot" class="flex-1 px-3 py-2 bg-white/5 border border-white/10 rounded-lg focus:outline-none focus:border-amber-500 text-sm" value="Dessert gratuit">
+                <input type="number" placeholder="%" min="1" max="100" class="w-14 px-2 py-2 bg-white/5 border border-white/10 rounded-lg text-center focus:outline-none focus:border-amber-500 text-sm" value="20">
+                <button type="button" onclick="this.closest('.prize-row').remove()" class="text-red-400 hover:text-red-300 text-lg px-1">x</button>
+              </div>
+            </div>
+            <p class="text-xs text-gray-500 mt-1">Le % indique la probabilite de gain pour chaque lot.</p>
+          </div>
+
+          <!-- RESEAUX SOCIAUX -->
+          <div>
+            <label class="text-sm text-gray-400 font-medium block mb-2">Reseaux sociaux (optionnel)</label>
+            <div class="space-y-2">
+              <div class="flex items-center gap-2">
+                <span class="text-lg w-8 text-center">📸</span>
+                <input type="url" id="f-instagram" placeholder="Lien Instagram" class="flex-1 px-3 py-2 bg-white/5 border border-white/10 rounded-xl focus:outline-none focus:border-amber-500 text-sm transition">
+              </div>
+              <div class="flex items-center gap-2">
+                <span class="text-lg w-8 text-center">📘</span>
+                <input type="url" id="f-facebook" placeholder="Lien Facebook" class="flex-1 px-3 py-2 bg-white/5 border border-white/10 rounded-xl focus:outline-none focus:border-amber-500 text-sm transition">
+              </div>
+              <div class="flex items-center gap-2">
+                <span class="text-lg w-8 text-center">🎵</span>
+                <input type="url" id="f-tiktok" placeholder="Lien TikTok" class="flex-1 px-3 py-2 bg-white/5 border border-white/10 rounded-xl focus:outline-none focus:border-amber-500 text-sm transition">
+              </div>
+              <div class="flex items-center gap-2">
+                <span class="text-lg w-8 text-center">🌐</span>
+                <input type="url" id="f-website" placeholder="Site web" class="flex-1 px-3 py-2 bg-white/5 border border-white/10 rounded-xl focus:outline-none focus:border-amber-500 text-sm transition">
+              </div>
+            </div>
+          </div>
+
+          <button type="submit" class="w-full py-3 bg-amber-500 text-black font-black rounded-xl hover:bg-amber-400 transition mt-2">
+            Creer le commerce
+          </button>
+        </form>
+      </div>
+    </div>
+
+    <!-- MODAL FLYER -->
+    <div id="flyer-modal" class="hidden fixed inset-0 bg-black/90 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+      <div class="glass rounded-2xl p-6 w-full max-w-lg max-h-[90vh] overflow-y-auto">
+        <div class="flex items-center justify-between mb-4">
+          <h2 class="text-xl font-black">Flyer</h2>
+          <button onclick="closeFlyer()" class="text-gray-400 hover:text-white text-xl">x</button>
+        </div>
+        <div id="flyer-content" class="bg-white rounded-xl overflow-hidden"></div>
+        <div class="flex gap-3 mt-4 flex-wrap">
+          <button onclick="printFlyer()" class="flex-1 py-3 bg-amber-500 text-black font-bold rounded-xl hover:bg-amber-400 transition">
+            Imprimer / PDF
+          </button>
+          <button onclick="downloadFlyer()" class="flex-1 py-3 bg-blue-600 text-white font-bold rounded-xl hover:bg-blue-500 transition">
+            Telecharger PNG
+          </button>
+          <button onclick="closeFlyer()" class="py-3 px-5 glass-light font-bold rounded-xl hover:bg-white/10 transition">
+            Fermer
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+// ==================== PAGE : CLIENT ====================
+function PageClient() {
+  const q = Router.getQuery();
+  const business = q.d ? decodeData(q.d) : Store.getBySlug(q.slug);
+  
+  if (!business) return `
+    <div class="min-h-screen flex flex-col items-center justify-center p-6 text-center">
+      <div class="text-5xl font-black text-gray-700 mb-4">!</div>
+      <h2 class="text-2xl font-bold mb-2">Page introuvable</h2>
+      <p class="text-gray-500">Ce QR code ne correspond a aucun commerce actif.</p>
+    </div>`;
+
+  const color = business.primaryColor || '#d97706';
+  const spinPath = 'spin?slug=' + business.slug + (q.d ? '&d=' + q.d : '');
+  
+  return `
+  <div class="min-h-screen fade-in">
+    <!-- HEADER COMPACT -->
+    <div class="sticky top-0 z-20 bg-gray-950/90 backdrop-blur-md border-b border-white/10">
+      <div class="max-w-lg mx-auto px-5 py-3 flex items-center gap-3">
+        ${business.logoUrl
+          ? `<img src="${business.logoUrl}" class="w-10 h-10 rounded-xl object-cover flex-shrink-0">`
+          : `<div class="w-10 h-10 rounded-xl flex items-center justify-center text-white font-black flex-shrink-0" style="background:${color}">${business.name[0].toUpperCase()}</div>`
+        }
+        <div class="flex-1 min-w-0">
+          <p class="font-bold text-sm leading-tight truncate">${business.name}</p>
+          <p class="text-xs text-gray-400 truncate">${business.category || ''}</p>
+        </div>
+        <div class="text-amber-400 text-sm font-bold">★★★★★</div>
+      </div>
+    </div>
+
+    <div class="max-w-lg mx-auto px-5 pt-5 pb-20">
+
+      <!-- PHOTO PRINCIPALE -->
+      ${business.mainPhotoUrl ? `
+        <div class="w-full h-48 rounded-2xl overflow-hidden mb-5">
+          <img src="${business.mainPhotoUrl}" class="w-full h-full object-cover">
+        </div>
+      ` : ''}
+
+      <!-- CTA PRINCIPAL — BOUTONS IMMEDIATS -->
+      <div class="glass rounded-2xl p-6 mb-5 text-center" style="border: 2px solid ${color}30">
+        <div class="w-16 h-16 rounded-2xl mx-auto mb-4 flex items-center justify-center text-3xl" style="background:${color}15">
+          🎁
+        </div>
+        <h2 class="font-black text-xl mb-2">Laissez votre avis,<br>gagnez un cadeau !</h2>
+        <p class="text-sm text-gray-400 mb-6 leading-relaxed">
+          Notez-nous sur Google et revenez tourner la roulette pour gagner un cadeau.
+        </p>
+
+        <!-- BOUTON GOOGLE REVIEWS -->
+        <a href="${business.googleReviewLink}" target="_blank" rel="noopener noreferrer"
+          class="flex items-center justify-center gap-2 w-full py-4 rounded-xl font-black text-base mb-3 transition hover:opacity-90 active:scale-95"
+          style="background:${color}; color:#fff">
+          ★ Laisser mon avis sur Google
+        </a>
+
+        <!-- BOUTON ROULETTE -->
+        <button onclick="Router.go('${spinPath}')"
+          class="flex items-center justify-center gap-2 w-full py-4 rounded-xl font-bold text-sm border-2 transition hover:bg-white/5 active:scale-95"
+          style="border-color:${color}; color:${color}">
+          J&apos;ai laisse mon avis — Tourner la roulette !
+        </button>
+
+        <p class="text-xs text-gray-500 mt-4">
+          Montrez votre avis au comptoir avant de tourner la roulette
+        </p>
+      </div>
+
+      <!-- TEXTE PROMO -->
+      ${business.promoText ? `
+        <div class="glass rounded-2xl p-5 mb-5" style="border-color:${color}20">
+          <p class="text-sm leading-relaxed" style="color:${color}">${business.promoText}</p>
+        </div>
+      ` : ''}
+
+      <!-- GALERIE PHOTOS -->
+      ${business.photos && business.photos.length > 0 ? `
+        <div class="mb-5">
+          <h3 class="font-bold mb-3 text-sm text-gray-300">Galerie</h3>
+          <div class="grid grid-cols-2 gap-3">
+            ${business.photos.map((p, i) => `
+              <div class="aspect-square rounded-xl overflow-hidden cursor-pointer" onclick="openPhoto('${p}')">
+                <img src="${p}" class="w-full h-full object-cover hover:scale-105 transition">
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      ` : ''}
+
+      <!-- RESEAUX SOCIAUX -->
+      ${business.socialLinks && Object.values(business.socialLinks).some(v => v) ? `
+        <div class="glass rounded-2xl p-5 mb-5">
+          <h3 class="font-bold text-sm text-gray-300 mb-3">Retrouvez-nous sur</h3>
+          <div class="flex flex-wrap gap-3 justify-center">
+            ${business.socialLinks.instagram ? `
+              <a href="${business.socialLinks.instagram}" target="_blank" rel="noopener noreferrer"
+                class="flex items-center gap-2 px-4 py-2 rounded-xl font-semibold text-sm transition hover:opacity-80"
+                style="background:linear-gradient(135deg,#f09433,#e6683c,#dc2743,#cc2366,#bc1888);color:#fff">
+                <span>📸</span> Instagram
+              </a>
+            ` : ''}
+            ${business.socialLinks.facebook ? `
+              <a href="${business.socialLinks.facebook}" target="_blank" rel="noopener noreferrer"
+                class="flex items-center gap-2 px-4 py-2 rounded-xl font-semibold text-sm transition hover:opacity-80"
+                style="background:#1877f2;color:#fff">
+                <span>📘</span> Facebook
+              </a>
+            ` : ''}
+            ${business.socialLinks.tiktok ? `
+              <a href="${business.socialLinks.tiktok}" target="_blank" rel="noopener noreferrer"
+                class="flex items-center gap-2 px-4 py-2 rounded-xl font-semibold text-sm transition hover:opacity-80"
+                style="background:#010101;color:#fff;border:1px solid #333">
+                <span>🎵</span> TikTok
+              </a>
+            ` : ''}
+            ${business.socialLinks.website ? `
+              <a href="${business.socialLinks.website}" target="_blank" rel="noopener noreferrer"
+                class="flex items-center gap-2 px-4 py-2 rounded-xl font-semibold text-sm transition hover:opacity-80"
+                style="background:rgba(255,255,255,0.1);color:#fff;border:1px solid rgba(255,255,255,0.15)">
+                <span>🌐</span> Site web
+              </a>
+            ` : ''}
+          </div>
+        </div>
+      ` : ''}
+    </div>
+
+    <!-- PHOTO MODAL -->
+    <div id="photo-modal" class="hidden fixed inset-0 bg-black/95 z-50 flex items-center justify-center p-6" onclick="document.getElementById('photo-modal').classList.add('hidden')">
+      <img id="photo-modal-img" src="" class="max-w-full max-h-full rounded-xl object-contain">
+    </div>
+  </div>`;
+}
+
+// ==================== PAGE : SPIN ====================
+function PageSpin() {
+  const q = Router.getQuery();
+  const business = q.d ? decodeData(q.d) : Store.getBySlug(q.slug);
+  
+  if (!business) return `
+    <div class="min-h-screen flex flex-col items-center justify-center p-6 text-center">
+      <h2 class="text-2xl font-bold mb-2">Commerce introuvable</h2>
+    </div>`;
+
+  const color = business.primaryColor || '#d97706';
+  const prizes = business.prizes && business.prizes.length > 0
+    ? business.prizes
+    : [
+        { label: 'Cafe offert', emoji: '☕', probability: 30 },
+        { label: 'Reduction 10%', emoji: '🏷️', probability: 25 },
+        { label: 'Dessert gratuit', emoji: '🍰', probability: 20 },
+        { label: 'Bon cadeau 5€', emoji: '🎟️', probability: 15 },
+        { label: 'Cadeau surprise', emoji: '🎁', probability: 10 }
+      ];
+
+  const playedKey = 'spinavis_played_' + business.slug;
+  const played = localStorage.getItem(playedKey);
+  const today = new Date().toDateString();
+  const alreadyPlayed = played === today;
+
+  // Generate wheel SVG
+  const n = prizes.length;
+  const angle = 360 / n;
+  const colors = ['#d97706','#b45309','#92400e','#78350f','#451a03','#dc2626','#15803d'];
+  let svgSlices = '';
+  prizes.forEach((p, i) => {
+    const startA = i * angle - 90;
+    const endA = startA + angle;
+    const sa = startA * Math.PI / 180;
+    const ea = endA * Math.PI / 180;
+    const R = 150;
+    const x1 = 160 + R * Math.cos(sa), y1 = 160 + R * Math.sin(sa);
+    const x2 = 160 + R * Math.cos(ea), y2 = 160 + R * Math.sin(ea);
+    const large = angle > 180 ? 1 : 0;
+    const mid = (startA + angle / 2) * Math.PI / 180;
+    const tx = 160 + (R * 0.65) * Math.cos(mid);
+    const ty = 160 + (R * 0.65) * Math.sin(mid);
+    svgSlices += `
+      <path d="M160,160 L${x1},${y1} A${R},${R} 0 ${large},1 ${x2},${y2} Z" fill="${colors[i % colors.length]}" stroke="#030712" stroke-width="2"/>
+      <text x="${tx}" y="${ty}" text-anchor="middle" dominant-baseline="middle" fill="white" font-size="11" font-weight="700" transform="rotate(${startA + angle/2},${tx},${ty})">${p.emoji || '🎁'}</text>
+    `;
+  });
+
+  return `
+  <div class="min-h-screen fade-in" style="background:linear-gradient(160deg,#0f0f1a 0%,#1a0f2e 100%)">
+
+    <!-- Header -->
+    <div class="sticky top-0 z-10 backdrop-blur border-b border-white/10" style="background:rgba(15,15,26,0.9)">
+      <div class="max-w-lg mx-auto px-5 py-3 flex items-center gap-3">
+        <button onclick="Router.go('client?slug=${business.slug}' + (Router.getQuery().d ? '&d=' + Router.getQuery().d : ''))"
+          class="w-9 h-9 rounded-full flex items-center justify-center text-gray-400 hover:text-white transition"
+          style="background:rgba(255,255,255,0.07)">
+          &#8592;
+        </button>
+        ${business.logoUrl
+          ? `<img src="${business.logoUrl}" class="w-9 h-9 rounded-xl object-cover">`
+          : `<div class="w-9 h-9 rounded-xl flex items-center justify-center font-black text-white" style="background:${color}">${business.name[0].toUpperCase()}</div>`}
+        <div class="flex-1 min-w-0">
+          <p class="font-bold text-sm truncate">${business.name}</p>
+          <p class="text-xs text-gray-500">Roulette des cadeaux</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="max-w-lg mx-auto px-5 pt-6 pb-24 text-center">
+
+      ${alreadyPlayed ? `
+        <div class="glass rounded-2xl p-10 mt-8">
+          <div class="w-16 h-16 rounded-full mx-auto mb-4 flex items-center justify-center text-3xl" style="background:rgba(255,255,255,0.05)">&#9200;</div>
+          <h2 class="font-black text-2xl mb-2">Deja joue aujourd&apos;hui !</h2>
+          <p class="text-gray-400">Revenez demain pour retenter votre chance.</p>
+        </div>
+      ` : `
+
+        <h2 class="font-black text-3xl mb-1">Tournez la roulette !</h2>
+        <p class="text-gray-400 text-sm mb-6">Bonne chance — un cadeau vous attend !</p>
+
+        <!-- WHEEL (canvas) -->
+        <div class="relative mx-auto mb-6" style="width:300px;height:300px;">
+          <!-- Pointer en haut -->
+          <div class="absolute z-10" style="top:-8px;left:50%;transform:translateX(-50%);">
+            <div style="width:0;height:0;border-left:14px solid transparent;border-right:14px solid transparent;border-top:28px solid ${color};filter:drop-shadow(0 2px 6px ${color}88)"></div>
+          </div>
+          <!-- Outer glow ring -->
+          <div class="absolute inset-0 rounded-full" style="box-shadow:0 0 40px ${color}44;"></div>
+          <canvas id="wheelCanvas" width="300" height="300" style="border-radius:50%;display:block;"></canvas>
+          <!-- Center hub -->
+          <div class="absolute rounded-full border-4 font-black text-xs flex items-center justify-center"
+            style="width:44px;height:44px;top:50%;left:50%;transform:translate(-50%,-50%);background:#0f0f1a;border-color:${color};color:${color}">
+            GO
+          </div>
+        </div>
+
+        <!-- Prizes list -->
+        <div class="glass rounded-2xl p-4 mb-6 text-left">
+          <p class="text-xs font-bold text-gray-400 uppercase tracking-widest mb-3">Lots a gagner</p>
+          <div class="grid grid-cols-2 gap-2">
+            ${prizes.map((p, i) => `
+              <div class="flex items-center gap-2 px-3 py-2 rounded-xl" style="background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.07)">
+                <span style="font-size:18px">${p.emoji || '🎁'}</span>
+                <span class="text-sm font-semibold truncate">${p.label}</span>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+
+        <button id="spin-btn" onclick="doSpin()"
+          class="w-full py-4 font-black text-black text-lg rounded-2xl transition active:scale-95"
+          style="background:${color};box-shadow:0 8px 32px ${color}55">
+          Lancer la roulette !
+        </button>
+
+        <!-- Result card -->
+        <div id="spin-result" class="hidden mt-6 rounded-2xl p-8 text-center" style="background:linear-gradient(135deg,${color}22,${color}11);border:2px solid ${color}55">
+          <div class="text-6xl mb-3" id="res-emoji"></div>
+          <div class="inline-block px-3 py-1 rounded-full text-xs font-bold mb-3" style="background:${color};color:#000">FELICITATIONS !</div>
+          <h3 class="font-black text-2xl mb-2" id="res-label"></h3>
+          <p class="text-gray-400 text-sm">Montrez cet ecran au comptoir pour recuperer votre cadeau !</p>
+        </div>
+      `}
+
+    </div>
+  </div>
+
+  `;
+}
+
+// ==================== HANDLERS ====================
+let _logo = '', _mainPhoto = '', _photos = [];
+
+function handleLogoUpload(e) {
+  const f = e.target.files[0];
+  if (!f) return;
+  const r = new FileReader();
+  r.onload = ev => {
+    _logo = ev.target.result;
+    document.getElementById('logo-prev').innerHTML = `<img src="${_logo}" class="w-16 h-16 rounded-xl object-cover mt-2">`;
+  };
+  r.readAsDataURL(f);
+}
+
+function handleMainPhotoUpload(e) {
+  const f = e.target.files[0];
+  if (!f) return;
+  const r = new FileReader();
+  r.onload = ev => {
+    _mainPhoto = ev.target.result;
+    document.getElementById('main-prev').innerHTML = `<img src="${_mainPhoto}" class="w-full h-28 rounded-xl object-cover mt-2">`;
+  };
+  r.readAsDataURL(f);
+}
+
+function handlePhotosUpload(e) {
+  Array.from(e.target.files).forEach(f => {
+    const r = new FileReader();
+    r.onload = ev => {
+      _photos.push(ev.target.result);
+      const prev = document.getElementById('photos-prev');
+      prev.innerHTML += `<img src="${ev.target.result}" class="w-16 h-16 rounded-lg object-cover">`;
+    };
+    r.readAsDataURL(f);
+  });
+}
+
+function addPrizeRow() {
+  const list = document.getElementById('prizes-list');
+  if (!list) return;
+  const row = document.createElement('div');
+  row.className = 'flex gap-2 items-center prize-row';
+  row.innerHTML = `
+    <input type="text" placeholder="🎁" maxlength="2" class="w-12 px-2 py-2 bg-white/5 border border-white/10 rounded-lg text-center focus:outline-none focus:border-amber-500">
+    <input type="text" placeholder="Nom du lot" class="flex-1 px-3 py-2 bg-white/5 border border-white/10 rounded-lg focus:outline-none focus:border-amber-500 text-sm">
+    <input type="number" placeholder="%" min="1" max="100" value="10" class="w-14 px-2 py-2 bg-white/5 border border-white/10 rounded-lg text-center focus:outline-none focus:border-amber-500 text-sm">
+    <button type="button" onclick="this.closest('.prize-row').remove()" class="text-red-400 hover:text-red-300 text-lg px-1">x</button>
+  `;
+  list.appendChild(row);
+}
+
+function openModal() {
+  _editId = null;
+  _logo = ''; _mainPhoto = ''; _photos = [];
+  ['logo-prev','main-prev','photos-prev'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.innerHTML = '';
+  });
+  const title = document.getElementById('modal-title');
+  if (title) title.textContent = 'Nouveau Commerce';
+  // Reset prizes to defaults
+  const prizesList = document.getElementById('prizes-list');
+  if (prizesList) prizesList.innerHTML = `
+    <div class="flex gap-2 items-center prize-row">
+      <input type="text" maxlength="2" class="w-12 px-2 py-2 bg-white/5 border border-white/10 rounded-lg text-center focus:outline-none focus:border-amber-500" value="☕">
+      <input type="text" class="flex-1 px-3 py-2 bg-white/5 border border-white/10 rounded-lg focus:outline-none focus:border-amber-500 text-sm" value="Cafe offert">
+      <input type="number" min="1" max="100" class="w-14 px-2 py-2 bg-white/5 border border-white/10 rounded-lg text-center focus:outline-none focus:border-amber-500 text-sm" value="30">
+      <button type="button" onclick="this.closest('.prize-row').remove()" class="text-red-400 hover:text-red-300 text-lg px-1">x</button>
+    </div>`;
+  document.getElementById('modal').classList.remove('hidden');
+}
+
+function closeModal() {
+  _editId = null;
+  document.getElementById('modal').classList.add('hidden');
+}
+
+function createBusiness(e) {
+  e.preventDefault();
+  const biz = {
+    id: 'biz_' + Date.now(),
+    slug: slugify(document.getElementById('f-name').value),
+    name: document.getElementById('f-name').value,
+    category: document.getElementById('f-cat').value,
+    slogan: document.getElementById('f-slogan').value,
+    promoText: document.getElementById('f-promo').value,
+    googleReviewLink: document.getElementById('f-google').value,
+    primaryColor: document.getElementById('f-color').value,
+    logoUrl: _logo,
+    mainPhotoUrl: _mainPhoto,
+    photos: _photos,
+    reviewCount: 0,
+    prizes: Array.from(document.querySelectorAll('#prizes-list .prize-row')).map(row => {
+      const inputs = row.querySelectorAll('input');
+      return { emoji: inputs[0].value || '🎁', label: inputs[1].value || 'Cadeau', probability: parseInt(inputs[2].value) || 10 };
+    }).filter(p => p.label.trim() !== ''),
+    socialLinks: {
+      instagram: document.getElementById('f-instagram').value,
+      facebook:  document.getElementById('f-facebook').value,
+      tiktok:    document.getElementById('f-tiktok').value,
+      website:   document.getElementById('f-website').value,
+    }
+  };
+  if (_editId) {
+    // Mode modification — conserve id et slug originaux
+    const existing = Store.getAll().find(x => x.id === _editId);
+    biz.id   = _editId;
+    biz.slug = existing ? existing.slug : biz.slug;
+    Store.delete(_editId);
+    _editId = null;
+  }
+  Store.save(biz);
+  _logo = ''; _mainPhoto = ''; _photos = [];
+  document.getElementById('modal-title').textContent = 'Nouveau Commerce';
+  e.target.reset();
+  closeModal();
+  render();
+}
+
+function deleteBiz(id) {
+  if (confirm('Supprimer ce commerce ?')) { Store.delete(id); render(); }
+}
+
+function showFlyer(slug) {
+  const b = Store.getBySlug(slug);
+  if (!b) return;
+  const color = b.primaryColor || '#d97706';
+      const clientUrl = buildClientUrl(b);
+  const qr = qrUrl(clientUrl);
+  document.getElementById('flyer-content').innerHTML = `
+    <div style="background:linear-gradient(135deg,#1a1a2e,#16213e);color:#fff;padding:24px;font-family:Inter,system-ui,sans-serif;">
+      <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:2px solid ${color};padding-bottom:16px;margin-bottom:16px;">
+        <div style="display:flex;align-items:center;gap:12px;">
+          ${b.logoUrl ? `<img src="${b.logoUrl}" style="width:48px;height:48px;border-radius:10px;object-fit:cover;">` : `<div style="width:48px;height:48px;border-radius:10px;background:${color};display:flex;align-items:center;justify-content:center;font-weight:900;font-size:20px;color:#000;">${b.name[0].toUpperCase()}</div>`}
+          <div>
+            <div style="font-size:18px;font-weight:900;">${b.name}</div>
+            <div style="font-size:11px;color:${color};text-transform:uppercase;letter-spacing:1px;">${b.category}</div>
+          </div>
+        </div>
+        <div style="text-align:right;color:${color};font-size:18px;">★★★★★</div>
+      </div>
+      <div style="text-align:center;margin-bottom:20px;">
+        <div style="display:inline-block;background:${color};color:#000;font-size:10px;font-weight:700;padding:4px 16px;border-radius:20px;letter-spacing:2px;text-transform:uppercase;margin-bottom:12px;">Offre exclusive</div>
+        <div style="font-size:28px;font-weight:900;line-height:1.1;margin-bottom:6px;">Donnez votre avis,<br><span style="color:${color}">gagnez un cadeau !</span></div>
+        ${b.slogan ? `<div style="font-size:12px;color:#94a3b8;margin-top:6px;">${b.slogan}</div>` : ''}
+      </div>
+      <div style="display:flex;gap:16px;align-items:flex-start;">
+        <div style="flex:1;">
+          <div style="font-size:10px;font-weight:700;color:${color};text-transform:uppercase;letter-spacing:1px;margin-bottom:8px;">Comment jouer ?</div>
+          ${[
+            ['1',color,'Scannez le QR code'],
+            ['2','#e74c3c','Laissez un avis Google 5 etoiles'],
+            ['3','#f39c12','Revenez au comptoir'],
+            ['4','#2ecc71','Tournez la roulette et gagnez !']
+          ].map(([n,c,t]) => `
+            <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
+              <div style="width:24px;height:24px;border-radius:50%;background:${c};display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:900;color:#fff;flex-shrink:0;">${n}</div>
+              <div style="font-size:11px;color:#e2e8f0;">${t}</div>
+            </div>
+          `).join('')}
+        </div>
+        <div style="background:#fff;border-radius:12px;padding:10px;display:flex;flex-direction:column;align-items:center;gap:6px;border:2px solid ${color};">
+          <img src="${qr}" style="width:120px;height:120px;border-radius:6px;">
+          <div style="font-size:10px;font-weight:700;color:#111;text-align:center;">Scannez pour<br>jouer et gagner</div>
+        </div>
+      </div>
+      <div style="border-top:1px solid rgba(255,255,255,0.1);margin-top:16px;padding-top:12px;display:flex;justify-content:space-between;align-items:center;">
+        <div style="font-size:11px;font-weight:900;color:${color};">SpinAvis</div>
+        <div style="font-size:9px;color:#64748b;">Boostez vos avis Google automatiquement</div>
+      </div>
+    </div>
+  `;
+  document.getElementById('flyer-modal').classList.remove('hidden');
+}
+
+function closeFlyer() {
+  document.getElementById('flyer-modal').classList.add('hidden');
+}
+
+function downloadFlyer() {
+  const content = document.getElementById('flyer-content');
+  if (!content) return;
+  // Utilise html2canvas si disponible, sinon ouvre la fenetre d'impression
+  if (window.html2canvas) {
+    html2canvas(content, { scale: 2, useCORS: true }).then(canvas => {
+      const a = document.createElement('a');
+      a.download = 'flyer-spinavis.png';
+      a.href = canvas.toDataURL('image/png');
+      a.click();
+    });
+  } else {
+    printFlyer();
+  }
+}
+
+let _editId = null;
+
+function openEditModal(id) {
+  const b = Store.getAll().find(x => x.id === id);
+  if (!b) return;
+  _editId = id;
+  _logo = b.logoUrl || '';
+  _mainPhoto = b.mainPhotoUrl || '';
+  _photos = b.photos || [];
+
+  // Reutilise le meme modal mais en mode edition
+  document.getElementById('modal-title').textContent = 'Modifier le commerce';
+  document.getElementById('f-name').value       = b.name || '';
+  document.getElementById('f-cat').value        = b.category || '';
+  document.getElementById('f-slogan').value     = b.slogan || '';
+  document.getElementById('f-promo').value      = b.promoText || '';
+  document.getElementById('f-google').value     = b.googleReviewLink || '';
+  document.getElementById('f-color').value      = b.primaryColor || '#d97706';
+  document.getElementById('f-instagram').value  = (b.socialLinks && b.socialLinks.instagram) || '';
+  document.getElementById('f-facebook').value   = (b.socialLinks && b.socialLinks.facebook) || '';
+  document.getElementById('f-tiktok').value     = (b.socialLinks && b.socialLinks.tiktok) || '';
+  document.getElementById('f-website').value    = (b.socialLinks && b.socialLinks.website) || '';
+
+  // Previews images existantes
+  const logoPrev = document.getElementById('logo-prev');
+  if (logoPrev) logoPrev.innerHTML = _logo ? `<img src="${_logo}" class="w-16 h-16 rounded-xl object-cover mt-2">` : '';
+  const mainPrev = document.getElementById('main-prev');
+  if (mainPrev) mainPrev.innerHTML = _mainPhoto ? `<img src="${_mainPhoto}" class="w-full h-28 rounded-xl object-cover mt-2">` : '';
+  const photosPrev = document.getElementById('photos-prev');
+  if (photosPrev) photosPrev.innerHTML = _photos.map(p => `<img src="${p}" class="w-16 h-16 rounded-lg object-cover">`).join('');
+
+  // Lots existants
+  const prizesList = document.getElementById('prizes-list');
+  if (prizesList && b.prizes && b.prizes.length > 0) {
+    prizesList.innerHTML = b.prizes.map(p => `
+      <div class="flex gap-2 items-center prize-row">
+        <input type="text" maxlength="2" class="w-12 px-2 py-2 bg-white/5 border border-white/10 rounded-lg text-center focus:outline-none focus:border-amber-500" value="${p.emoji || '🎁'}">
+        <input type="text" class="flex-1 px-3 py-2 bg-white/5 border border-white/10 rounded-lg focus:outline-none focus:border-amber-500 text-sm" value="${p.label || ''}">
+        <input type="number" min="1" max="100" class="w-14 px-2 py-2 bg-white/5 border border-white/10 rounded-lg text-center focus:outline-none focus:border-amber-500 text-sm" value="${p.probability || 10}">
+        <button type="button" onclick="this.closest('.prize-row').remove()" class="text-red-400 hover:text-red-300 text-lg px-1">x</button>
+      </div>
+    `).join('');
+  }
+
+  document.getElementById('modal').classList.remove('hidden');
+}
+
+function printFlyer() {
+  const content = document.getElementById('flyer-content').innerHTML;
+  const win = window.open('', '_blank');
+  win.document.write(`<!DOCTYPE html><html><head><title>Flyer SpinAvis</title><style>@media print{@page{size:A5;margin:0;}body{margin:0;}}</style></head><body>${content}</body></html>`);
+  win.document.close();
+  win.focus();
+  setTimeout(() => win.print(), 500);
+}
+
+function openPhoto(src) {
+  document.getElementById('photo-modal-img').src = src;
+  document.getElementById('photo-modal').classList.remove('hidden');
+}
+
+// ==================== SPIN WHEEL (GLOBAL) ====================
+let _spinPrizes = [];
+let _spinColor  = '#d97706';
+let _spinSlug   = '';
+let _spinning   = false;
+let _currentAngle = 0;
+
+function initSpin() {
+  const q = Router.getQuery();
+  const business = q.d ? decodeData(q.d) : Store.getBySlug(q.slug);
+  if (!business) return;
+
+  _spinColor  = business.primaryColor || '#d97706';
+  _spinSlug   = business.slug;
+  _spinPrizes = (business.prizes && business.prizes.length > 0)
+    ? business.prizes
+    : [
+        { label: 'Cafe offert',    emoji: '☕', probability: 30 },
+        { label: 'Reduction 10%', emoji: '🏷️', probability: 25 },
+        { label: 'Dessert gratuit',emoji: '🍰', probability: 20 },
+        { label: 'Bon cadeau 5€', emoji: '🎟️', probability: 15 },
+        { label: 'Cadeau surprise',emoji: '🎁', probability: 10 }
+      ];
+  _spinning     = false;
+  _currentAngle = 0;
+  drawWheel(0);
+}
+
+function drawWheel(angle) {
+  const canvas = document.getElementById('wheelCanvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  const cx = 150, cy = 150, R = 145;
+  const slice = (2 * Math.PI) / _spinPrizes.length;
+  const palette = ['#7c3aed','#db2777','#d97706','#059669','#2563eb','#dc2626','#0891b2','#65a30d'];
+
+  ctx.clearRect(0, 0, 300, 300);
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(angle * Math.PI / 180);
+  ctx.translate(-cx, -cy);
+
+  _spinPrizes.forEach((p, i) => {
+    const start = i * slice - Math.PI / 2;
+    const end   = start + slice;
+    const mid   = start + slice / 2;
+
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, R, start, end);
+    ctx.closePath();
+    ctx.fillStyle = palette[i % palette.length];
+    ctx.fill();
+    ctx.strokeStyle = '#0f0f1a';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    const tx = cx + R * 0.62 * Math.cos(mid);
+    const ty = cy + R * 0.62 * Math.sin(mid);
+    ctx.save();
+    ctx.translate(tx, ty);
+    ctx.rotate(mid + Math.PI / 2);
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 12px Inter, system-ui, sans-serif';
+    ctx.fillStyle = '#fff';
+    const lbl = p.label.length > 11 ? p.label.slice(0, 11) + '..' : p.label;
+    ctx.fillText(p.emoji || '🎁', 0, -6);
+    ctx.fillText(lbl, 0, 10);
+    ctx.restore();
+  });
+
+  ctx.restore();
+}
+
+function doSpin() {
+  if (_spinning || _spinPrizes.length === 0) return;
+  _spinning = true;
+
+  const btn = document.getElementById('spin-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'En cours...'; }
+
+  const total = _spinPrizes.reduce((s, p) => s + (p.probability || 1), 0);
+  let rand = Math.random() * total;
+  let winner = 0;
+  for (let i = 0; i < _spinPrizes.length; i++) {
+    rand -= (_spinPrizes[i].probability || 1);
+    if (rand <= 0) { winner = i; break; }
+  }
+
+  const sliceDeg  = 360 / _spinPrizes.length;
+  const targetDeg = 360 * 8 + (360 - winner * sliceDeg - sliceDeg / 2) - (_currentAngle % 360);
+  const startAngle = _currentAngle;
+  const endAngle   = startAngle + targetDeg;
+  const duration   = 5000;
+  const startTime  = performance.now();
+
+  function easeOut(t) { return 1 - Math.pow(1 - t, 4); }
+
+  function animate(now) {
+    const elapsed  = now - startTime;
+    const progress = Math.min(elapsed / duration, 1);
+    drawWheel(startAngle + (endAngle - startAngle) * easeOut(progress));
+
+    if (progress < 1) {
+      requestAnimationFrame(animate);
+    } else {
+      _currentAngle = endAngle % 360;
+      _spinning = false;
+      const p = _spinPrizes[winner];
+      document.getElementById('res-emoji').textContent = p.emoji || '🎁';
+      document.getElementById('res-label').textContent = p.label;
+      const res = document.getElementById('spin-result');
+      res.classList.remove('hidden');
+      res.scrollIntoView({ behavior: 'smooth' });
+      localStorage.setItem('spinavis_played_' + _spinSlug, new Date().toDateString());
+      if (window.confetti) {
+        confetti({ particleCount: 200, spread: 100, origin: { y: 0.5 } });
+        setTimeout(() => confetti({ particleCount: 100, spread: 60, angle: 60,  origin: { x: 0, y: 0.6 } }), 300);
+        setTimeout(() => confetti({ particleCount: 100, spread: 60, angle: 120, origin: { x: 1, y: 0.6 } }), 600);
+      }
+    }
+  }
+
+  requestAnimationFrame(animate);
+}
+</script>
+</body>
+</html>
